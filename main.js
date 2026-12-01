@@ -1,77 +1,190 @@
-
-function createNode(element) {
-    return document.createElement(element);
-}
-
-function append(parent, el) {
-    return parent.appendChild(el);
-}
 const div2 = document.getElementById('informacion2');
-const url = 'https://script.google.com/macros/s/AKfycbzcFLaYL2ZccIQbv0hYI2pczL5MxHHB9dT3yiJlJdiW9YB5hluqYGdhSUhkDXb_8SXgHQ/exec';
+const audioPlayer = document.getElementById('audioPlayer');
+const imgRadio = document.getElementById('imgEst');
+const nomEst = document.getElementById('nomEst');
+const estadoRadio = document.getElementById('estadoRadio');
 
-fetch(url)
-.then((resp) => resp.json())
-.then(function(data) {
-    let contenido = data.data;
-//
-    return contenido.map(function(radio) {
-        //creamos un div de clase card
-        let div1 = document.createElement('div');
-        div1.classList.add("bg-success", "card", "m-1");
-        div1.style.width ="7.5rem";
-        div1.style.padding ="0";
-        //creamos otro div de clase card body
-        let div = createNode('div');
-        div.classList.add("card-body");
-        div.style.padding ="0";
-        //agregamos la imagen
-        let img = createNode('img');
+const API_URL = 'https://script.google.com/macros/s/AKfycbzcFLaYL2ZccIQbv0hYI2pczL5MxHHB9dT3yiJlJdiW9YB5hluqYGdhSUhkDXb_8SXgHQ/exec';
+const CACHE_KEY = 'radios_peruanas_cache_v1';
+
+let radioActual = null;
+let intentosReconexion = 0;
+let temporizadorReconexion = null;
+const MAX_INTENTOS = 5;
+
+// 1. Iniciar cargando caché local si existe, y actualizar en segundo plano
+function iniciarApp() {
+    const cache = localStorage.getItem(CACHE_KEY);
+    if (cache) {
+        try {
+            const radiosGuardadas = JSON.parse(cache);
+            renderizarRadios(radiosGuardadas);
+        } catch (e) {
+            localStorage.removeItem(CACHE_KEY);
+        }
+    }
+
+    fetch(API_URL)
+        .then(resp => {
+            if (!resp.ok) throw new Error('Error al conectar con la base de datos');
+            return resp.json();
+        })
+        .then(data => {
+            if (data && Array.isArray(data.data)) {
+                const nuevoJson = JSON.stringify(data.data);
+                // Solo vuelve a dibujar si los datos cambiaron o no había caché
+                if (nuevoJson !== cache) {
+                    localStorage.setItem(CACHE_KEY, nuevoJson);
+                    renderizarRadios(data.data);
+                }
+            }
+        })
+        .catch(error => {
+            console.error('Error cargando radios:', error);
+            if (!cache) {
+                div2.innerHTML = '<p class="text-center text-warning">No se pudo cargar la lista de radios. Recarga la página.</p>';
+            }
+        });
+}
+
+// 2. Renderizar todas las tarjetas de un solo golpe con DocumentFragment
+function renderizarRadios(radios) {
+    div2.innerHTML = '';
+    const fragment = document.createDocumentFragment();
+
+    radios.forEach(radio => {
+        const card = document.createElement('div');
+        card.className = 'card bg-success text-white m-1 p-0 radio-card';
+
+        const img = document.createElement('img');
         img.src = radio.LOGO;
-        img.classList.add("card-img-top");
+        img.alt = radio.ESTACION;
+        img.className = 'card-img-top';
+        img.loading = 'lazy';
+        img.decoding = 'async';
 
-        //creamos h5 para el nombre de la estacion
-        let h5 = createNode('h5');
-        h5.classList.add("card-title", "text-center", "font-weight-bold");
+        const body = document.createElement('div');
+        body.className = 'card-body p-2 text-center';
+
+        const h5 = document.createElement('h5');
+        h5.className = 'card-title fw-bold fs-6 mb-2';
         h5.textContent = radio.ESTACION;
 
-        let div3 = document.createElement('div');
-        div3.classList.add("d-flex","justify-content-center","hola");
-        let a = createNode('a');
-        a.classList.add("btn", "btn-primary");
-        a.textContent= radio.ESTACION;
-        a.id = radio.ESTACION;
-        
-        a.onclick = function (){
-            const videoPlayer = document.getElementById('videoPlayer');
-            const img_radio = document.getElementById('imgEst');
-            const nom_est = document.getElementById('nomEst');
-            img_radio.src = radio.LOGO;
-            nom_est.textContent = radio.ESTACION;
-            a.href="#inicio";
-      
-            // URL del archivo de video o URL del flujo en vivo
-            const videoURL = radio.ENLACE;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-primary btn-sm w-100';
+        btn.textContent = 'Escuchar';
 
-            // Configuración del tipo de reproducción
-            const canPlayType = videoPlayer.canPlayType('video/mp4');
-            if (canPlayType) {
-                videoPlayer.src = videoURL;
-                } else {
-                    console.error('No se puede reproducir el video en este formato.');
-                    }
+        const seleccionar = () => reproducirRadio(radio);
+        card.addEventListener('click', seleccionar);
 
-        }                
-        append(div, img);
-        append(div, h5);
-        append(div,div3);
-        append(div3, a);
-        append(div1, div);
-        append(div2,div1);
-            
-        })
-    
+        body.appendChild(h5);
+        body.appendChild(btn);
+        card.appendChild(img);
+        card.appendChild(body);
+        fragment.appendChild(card);
+    });
 
-})
-.catch(function(error) {
-    console.log(error);
+    div2.appendChild(fragment);
+}
+
+// 3. Reproducción segura para PC y Móvil
+function reproducirRadio(radio) {
+    clearTimeout(temporizadorReconexion);
+    intentosReconexion = 0;
+    radioActual = radio;
+
+    imgRadio.src = radio.LOGO;
+    imgRadio.classList.remove('d-none');
+    nomEst.textContent = radio.ESTACION;
+    actualizarEstado('Conectando...', 'text-warning');
+
+    // Desplazamiento suave hacia el reproductor
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+
+    cargarStream(radio.ENLACE);
+    actualizarMediaSession(radio);
+}
+
+function cargarStream(url) {
+    audioPlayer.pause();
+    audioPlayer.src = url;
+    audioPlayer.load();
+
+    const promesaPlay = audioPlayer.play();
+    if (promesaPlay !== undefined) {
+        promesaPlay.catch(err => {
+            console.warn('Reproducción bloqueada o interrumpida:', err);
+            actualizarEstado('Presiona Play para iniciar', 'text-info');
+        });
+    }
+}
+
+// 4. Sistema automático anticortes
+function intentarReconectar() {
+    if (!radioActual || audioPlayer.paused) return;
+
+    if (intentosReconexion >= MAX_INTENTOS) {
+        actualizarEstado('Señal caída. Toca la radio para reintentar.', 'text-danger');
+        return;
+    }
+
+    intentosReconexion++;
+    actualizarEstado(`Reconectando (${intentosReconexion}/${MAX_INTENTOS})...`, 'text-warning');
+
+    clearTimeout(temporizadorReconexion);
+    temporizadorReconexion = setTimeout(() => {
+        // Añade parámetro de tiempo para evitar que el navegador reproduzca caché cortado
+        const separador = radioActual.ENLACE.includes('?') ? '&' : '?';
+        const urlFresca = `${radioActual.ENLACE}${separador}t=${Date.now()}`;
+        cargarStream(urlFresca);
+    }, 2500);
+}
+
+audioPlayer.addEventListener('playing', () => {
+    intentosReconexion = 0;
+    clearTimeout(temporizadorReconexion);
+    actualizarEstado('● En vivo', 'text-success fw-bold');
 });
+
+audioPlayer.addEventListener('waiting', () => {
+    actualizarEstado('Cargando señal...', 'text-warning');
+});
+
+audioPlayer.addEventListener('pause', () => {
+    clearTimeout(temporizadorReconexion);
+    actualizarEstado('En pausa', 'text-muted');
+});
+
+audioPlayer.addEventListener('stalled', intentarReconectar);
+audioPlayer.addEventListener('error', intentarReconectar);
+audioPlayer.addEventListener('ended', intentarReconectar);
+
+// Reconectar automáticamente si vuelve el internet en el móvil
+window.addEventListener('online', () => {
+    if (radioActual && !audioPlayer.paused) {
+        intentosReconexion = 0;
+        intentarReconectar();
+    }
+});
+
+function actualizarEstado(texto, claseColor) {
+    estadoRadio.textContent = texto;
+    estadoRadio.className = `d-block mb-3 ${claseColor}`;
+}
+
+// 5. Controles en pantalla de bloqueo para móviles (Android/iOS)
+function actualizarMediaSession(radio) {
+    if ('mediaSession' in navigator) {
+        navigator.mediaSession.metadata = new MediaMetadata({
+            title: radio.ESTACION,
+            artist: 'Radios Peruanas En Vivo',
+            artwork: [{ src: radio.LOGO, sizes: '512x512', type: 'image/png' }]
+        });
+
+        navigator.mediaSession.setActionHandler('play', () => audioPlayer.play());
+        navigator.mediaSession.setActionHandler('pause', () => audioPlayer.pause());
+    }
+}
+
+iniciarApp();
