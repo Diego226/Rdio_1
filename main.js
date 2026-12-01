@@ -8,6 +8,7 @@ const API_URL = 'https://script.google.com/macros/s/AKfycbzcFLaYL2ZccIQbv0hYI2pc
 const CACHE_KEY = 'radios_peruanas_cache_v1';
 
 let radioActual = null;
+let hls = null; // <--- NUEVO: guarda el reproductor HLS para enlaces .m3u8
 let intentosReconexion = 0;
 let temporizadorReconexion = null;
 const MAX_INTENTOS = 5;
@@ -32,7 +33,6 @@ function iniciarApp() {
         .then(data => {
             if (data && Array.isArray(data.data)) {
                 const nuevoJson = JSON.stringify(data.data);
-                // Solo vuelve a dibujar si los datos cambiaron o no había caché
                 if (nuevoJson !== cache) {
                     localStorage.setItem(CACHE_KEY, nuevoJson);
                     renderizarRadios(data.data);
@@ -47,7 +47,7 @@ function iniciarApp() {
         });
 }
 
-// 2. Renderizar todas las tarjetas de un solo golpe con DocumentFragment
+// 2. Renderizar todas las tarjetas de un solo golpe
 function renderizarRadios(radios) {
     div2.innerHTML = '';
     const fragment = document.createDocumentFragment();
@@ -75,8 +75,7 @@ function renderizarRadios(radios) {
         btn.className = 'btn btn-primary btn-sm w-100';
         btn.textContent = 'Escuchar';
 
-        const seleccionar = () => reproducirRadio(radio);
-        card.addEventListener('click', seleccionar);
+        card.addEventListener('click', () => reproducirRadio(radio));
 
         body.appendChild(h5);
         body.appendChild(btn);
@@ -88,7 +87,7 @@ function renderizarRadios(radios) {
     div2.appendChild(fragment);
 }
 
-// 3. Reproducción segura para PC y Móvil
+// 3. Seleccionar radio y actualizar vista
 function reproducirRadio(radio) {
     clearTimeout(temporizadorReconexion);
     intentosReconexion = 0;
@@ -99,15 +98,42 @@ function reproducirRadio(radio) {
     nomEst.textContent = radio.ESTACION;
     actualizarEstado('Conectando...', 'text-warning');
 
-    // Desplazamiento suave hacia el reproductor
     window.scrollTo({ top: 0, behavior: 'smooth' });
 
     cargarStream(radio.ENLACE);
     actualizarMediaSession(radio);
 }
 
+// 4. Cargar el audio (MP3, AAC, Icecast y .m3u8) <--- NUEVO BLOQUE ACTUALIZADO
 function cargarStream(url) {
+    // Si antes sonaba una radio .m3u8, la destruye para no mezclar audios
+    if (hls) {
+        hls.destroy();
+        hls = null;
+    }
+
     audioPlayer.pause();
+
+    // Si el enlace es .m3u8 (como Radio Ovación) usa hls.js en PC/Android
+    if (url.includes('.m3u8') && typeof Hls !== 'undefined' && Hls.isSupported()) {
+        hls = new Hls({
+            enableWorker: true,
+            lowLatencyMode: true
+        });
+        hls.loadSource(url);
+        hls.attachMedia(audioPlayer);
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+            audioPlayer.play().catch(() => {
+                actualizarEstado('Presiona Play para iniciar', 'text-info');
+            });
+        });
+        hls.on(Hls.Events.ERROR, (event, data) => {
+            if (data.fatal) intentarReconectar();
+        });
+        return;
+    }
+
+    // Reproducción normal para el resto de radios (y .m3u8 nativo en iPhone/Safari)
     audioPlayer.src = url;
     audioPlayer.load();
 
@@ -120,7 +146,7 @@ function cargarStream(url) {
     }
 }
 
-// 4. Sistema automático anticortes
+// 5. Sistema automático anticortes
 function intentarReconectar() {
     if (!radioActual || audioPlayer.paused) return;
 
@@ -134,7 +160,6 @@ function intentarReconectar() {
 
     clearTimeout(temporizadorReconexion);
     temporizadorReconexion = setTimeout(() => {
-        // Añade parámetro de tiempo para evitar que el navegador reproduzca caché cortado
         const separador = radioActual.ENLACE.includes('?') ? '&' : '?';
         const urlFresca = `${radioActual.ENLACE}${separador}t=${Date.now()}`;
         cargarStream(urlFresca);
@@ -160,7 +185,6 @@ audioPlayer.addEventListener('stalled', intentarReconectar);
 audioPlayer.addEventListener('error', intentarReconectar);
 audioPlayer.addEventListener('ended', intentarReconectar);
 
-// Reconectar automáticamente si vuelve el internet en el móvil
 window.addEventListener('online', () => {
     if (radioActual && !audioPlayer.paused) {
         intentosReconexion = 0;
@@ -173,7 +197,7 @@ function actualizarEstado(texto, claseColor) {
     estadoRadio.className = `d-block mb-3 ${claseColor}`;
 }
 
-// 5. Controles en pantalla de bloqueo para móviles (Android/iOS)
+// 6. Controles en pantalla de bloqueo para móviles
 function actualizarMediaSession(radio) {
     if ('mediaSession' in navigator) {
         navigator.mediaSession.metadata = new MediaMetadata({
